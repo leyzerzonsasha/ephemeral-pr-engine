@@ -22,6 +22,7 @@ jobs:
       SHORT_SHA: ${{ github.event.pull_request.head.sha }}
       AWS_REGION: ${{ vars.AWS_REGION }}
       TFSTATE_BUCKET: ${{ vars.TFSTATE_BUCKET }}
+      HAS_INFRACOST: ${{ secrets.INFRACOST_API_KEY != '' }}
 
     steps:
       - name: Checkout code
@@ -87,13 +88,13 @@ jobs:
           terraform show -json tfplan.binary > tfplan.json
 
       - name: Setup Infracost (if API key configured)
-        if: secrets.INFRACOST_API_KEY != ''
+        if: env.HAS_INFRACOST == 'true'
         uses: infracost/actions/setup@v3
         with:
           api-key: ${{ secrets.INFRACOST_API_KEY }}
 
       - name: Run Infracost breakdown on Terraform plan
-        if: secrets.INFRACOST_API_KEY != ''
+        if: env.HAS_INFRACOST == 'true'
         working-directory: infra/preview
         run: |
           infracost breakdown \
