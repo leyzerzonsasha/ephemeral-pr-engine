@@ -15,7 +15,6 @@ concurrency:
 
 jobs:
   deploy-preview:
-    # Security guard: prevent untrusted fork PRs from assuming AWS OIDC role
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
@@ -26,10 +25,18 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Setup Python & install previewctl
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install previewctl CLI
+        run: pip install ./cli
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -62,8 +69,7 @@ jobs:
         with:
           terraform_version: "1.17.2"
 
-      - name: Terraform Init & Apply (Per-PR State)
-        id: tf
+      - name: Terraform Init & Plan (Per-PR State)
         working-directory: infra/preview
         run: |
           terraform init -input=false \
@@ -71,40 +77,59 @@ jobs:
             -backend-config="key=previews/pr-${PR_NUMBER}.tfstate" \
             -backend-config="region=${AWS_REGION}"
 
-          terraform apply -auto-approve -input=false \
+          terraform plan -input=false -out=tfplan.binary \
             -var="aws_region=${AWS_REGION}" \
             -var="tfstate_bucket=${TFSTATE_BUCKET}" \
             -var="pr_number=${PR_NUMBER}" \
             -var="image_uri=${{ steps.build.outputs.image_uri }}" \
             -var="git_sha=${{ steps.build.outputs.short_sha }}"
 
+          terraform show -json tfplan.binary > tfplan.json
+
+      - name: Setup Infracost (if API key configured)
+        if: secrets.INFRACOST_API_KEY != ''
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Run Infracost breakdown on Terraform plan
+        if: secrets.INFRACOST_API_KEY != ''
+        working-directory: infra/preview
+        run: |
+          infracost breakdown \
+            --path=tfplan.json \
+            --format=json \
+            --out-file=/tmp/infracost.json
+
+      - name: Terraform Apply
+        id: tf
+        working-directory: infra/preview
+        run: |
+          terraform apply -auto-approve -input=false tfplan.binary
           echo "preview_url=$(terraform output -raw preview_url)" >> "$GITHUB_OUTPUT"
-          echo "healthcheck_url=$(terraform output -raw healthcheck_url)" >> "$GITHUB_OUTPUT"
 
-      - name: Smoke test preview endpoint
+      - name: Smoke test preview endpoint (/healthz + /version SHA)
         run: |
-          URL="${{ steps.tf.outputs.healthcheck_url }}"
-          for i in $(seq 1 12); do
-            STATUS=$(curl -s -o /tmp/health.json -w "%{http_code}" "$URL" || true)
-            if [ "$STATUS" = "200" ]; then
-              echo "Health check passed: $(cat /tmp/health.json)"
-              exit 0
-            fi
-            echo "Attempt $i/12 returned HTTP $STATUS; retrying in 10s..."
-            sleep 10
-          done
-          echo "Preview failed health check at $URL"
-          exit 1
+          previewctl smoke-test \
+            --base-url "${{ steps.tf.outputs.preview_url }}" \
+            --expected-sha "${{ steps.build.outputs.short_sha }}" \
+            --retries 12 \
+            --interval 10
 
-      - name: Comment preview URL on PR
+      - name: Upsert PR preview status comment
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          gh pr comment "$PR_NUMBER" --body "$(cat <<EOF
-          ### Ephemeral Preview Ready
-          - **Preview URL:** ${{ steps.tf.outputs.preview_url }}
-          - **Health Check:** ${{ steps.tf.outputs.healthcheck_url }}
-          - **Commit:** \`${{ steps.build.outputs.short_sha }}\`
-          - **State Key:** \`previews/pr-${PR_NUMBER}.tfstate\`
-          EOF
-          )"
+          COST_FLAG=""
+          if [ -f /tmp/infracost.json ]; then
+            COST_FLAG="--cost-json /tmp/infracost.json"
+          fi
+
+          previewctl comment \
+            --repo "${{ github.repository }}" \
+            --pr-number "${PR_NUMBER}" \
+            --status live \
+            --preview-url "${{ steps.tf.outputs.preview_url }}" \
+            --git-sha "${{ steps.build.outputs.short_sha }}" \
+            --state-key "previews/pr-${PR_NUMBER}.tfstate" \
+            ${COST_FLAG}

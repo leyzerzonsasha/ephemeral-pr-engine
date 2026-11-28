@@ -24,10 +24,18 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install previewctl CLI
+        run: pip install ./cli
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -68,9 +76,13 @@ jobs:
 
           aws s3 rm "s3://${TFSTATE_BUCKET}/previews/pr-${PR_NUMBER}.tfstate"
 
-      - name: Comment teardown confirmation on PR
+      - name: Update PR comment to Destroyed
         if: steps.state_check.outputs.exists == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          gh pr comment "$PR_NUMBER" --body "Ephemeral preview environment for PR #${PR_NUMBER} has been destroyed and its Terraform state removed."
+          previewctl comment \
+            --repo "${{ github.repository }}" \
+            --pr-number "${PR_NUMBER}" \
+            --status destroyed \
+            --state-key "previews/pr-${PR_NUMBER}.tfstate"
