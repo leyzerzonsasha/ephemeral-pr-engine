@@ -1,0 +1,33 @@
+name: CI CLI Tests
+
+on:
+  pull_request:
+    paths:
+      - "cli/**"
+      - ".github/workflows/ci-cli-tests.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "cli/**"
+      - ".github/workflows/ci-cli-tests.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install previewctl and dev dependencies
+        run: pip install -e "./cli[dev]"
+
+      - name: Run unit tests
+        run: pytest -v cli/tests
