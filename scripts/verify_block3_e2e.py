@@ -254,6 +254,7 @@ def main() -> int:
     cli_file = Path("cli/previewctl/__init__.py")
     app_file = Path("sample-app/main.py")
     repo = preflight_checks(args.branch)
+    run_tag = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
 
     # ------------------------------------------------------------------
     # Stage 1: Create branch, Commit 1, Open PR, verify CI + Up + Comment
@@ -262,8 +263,8 @@ def main() -> int:
     run_cmd(["git", "checkout", "-b", args.branch])
 
     # Touch both cli/ (triggers CI CLI Tests) and sample-app/ (new container image)
-    update_marker_line(cli_file, "commit-1")
-    update_marker_line(app_file, "commit-1")
+    update_marker_line(cli_file, f"{run_tag}-commit-1")
+    update_marker_line(app_file, f"{run_tag}-commit-1")
     run_cmd(["git", "add", str(cli_file), str(app_file)])
     run_cmd(["git", "commit", "-m", "test(block3): verify CI CLI tests and initial PR preview"])
     sha1_full = run_cmd(["git", "rev-parse", "HEAD"]).stdout.strip()
@@ -318,7 +319,7 @@ def main() -> int:
     # Stage 2: Push Commit 2, verify PR Preview Up & in-place update
     # ------------------------------------------------------------------
     log_step("2. Pushing Commit 2 and verifying in-place comment update")
-    update_marker_line(app_file, "commit-2")
+    update_marker_line(app_file, f"{run_tag}-commit-2")
     run_cmd(["git", "add", str(app_file)])
     run_cmd(["git", "commit", "-m", "test(block3): verify idempotent in-place PR comment update"])
     sha2_full = run_cmd(["git", "rev-parse", "HEAD"]).stdout.strip()
