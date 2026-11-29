@@ -1,0 +1,73 @@
+name: Nightly Orphaned Preview Reaper
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report orphaned previews without destroying them"
+        type: boolean
+        default: true
+      max_age_hours:
+        description: "Reap open PR previews inactive longer than this many hours (0 disables TTL)"
+        type: string
+        default: "72"
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: nightly-preview-reaper
+  cancel-in-progress: false
+
+jobs:
+  reap-orphans:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TFSTATE_BUCKET: ${{ vars.TFSTATE_BUCKET }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      MAX_AGE_HOURS: ${{ github.event_name == 'workflow_dispatch' && inputs.max_age_hours || '72' }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install previewctl CLI
+        run: pip install ./cli
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+
+      - name: Run orphaned preview reaper
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "${DRY_RUN}" = "true" ]; then
+            EXTRA_ARGS="--dry-run"
+          fi
+
+          previewctl reap \
+            --repo "${{ github.repository }}" \
+            --bucket "${TFSTATE_BUCKET}" \
+            --region "${AWS_REGION}" \
+            --tf-dir infra/preview \
+            --max-age-hours "${MAX_AGE_HOURS}" \
+            ${EXTRA_ARGS}
